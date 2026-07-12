@@ -1,0 +1,21 @@
+{
+  "_hướng_dẫn": "Paste danh sách nhóm vào đây. Mỗi nhóm cần group_id (lấy từ URL nhóm). Các trường khác là tuỳ chọn.",
+
+  "groups": [
+    {
+      "group_id": "123456789",
+      "name": "Nhóm mẫu 1 - Mua bán HCM",
+      "enabled": true
+    },
+    {
+      "group_id": "987654321",
+      "name": "Nhóm mẫu 2 - Review đồ ăn",
+      "enabled": true
+    },
+    {
+      "group_id": "111222333",
+      "name": "Nhóm mẫu 3 - Tạm tắt",
+      "enabled": false
+    }
+  ]
+}

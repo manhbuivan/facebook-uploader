@@ -1,0 +1,15 @@
+{
+  "_hướng_dẫn": "Điền nội dung bài đăng vào đây. Tool sẽ đọc file này khi đăng bài.",
+
+  "message": "Paste nội dung bài đăng dài ở đây.\n\nCó thể xuống dòng bằng \\n\n\nViết bao nhiêu cũng được, không giới hạn.",
+
+  "link": "",
+
+  "media_files": [
+    "./media/anh1.jpg",
+    "./media/anh2.png",
+    "./media/video.mp4"
+  ],
+
+  "media_dir": ""
+}
