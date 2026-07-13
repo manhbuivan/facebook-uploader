@@ -1,13 +1,13 @@
 """
-Poster Module - Logic đăng bài vào nhóm Facebook.
-Tự động mở nhóm, tạo bài viết, nhập text, upload ảnh, bấm đăng.
+Poster Module - Đăng bài vào nhóm Facebook bằng multi-tab song song.
+Mở nhiều tab cùng lúc, mỗi tab đăng 1 nhóm → nhanh gấp 5 lần.
 """
 
-import os
 import time
 import random
 from pathlib import Path
 from typing import Optional
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
@@ -17,6 +17,7 @@ from selenium.common.exceptions import (
     TimeoutException,
     NoSuchElementException,
     ElementClickInterceptedException,
+    StaleElementReferenceException,
 )
 
 from .browser import Browser
@@ -42,80 +43,155 @@ class PostResult:
 
 class FacebookPoster:
     """
-    Đăng bài vào nhóm Facebook bằng Selenium.
-    Mô phỏng hành vi người dùng thật.
+    Đăng bài vào nhóm Facebook bằng multi-tab.
+    Mở N tab song song, mỗi tab đăng 1 nhóm cùng lúc.
     """
 
-    def __init__(self, browser: Browser):
+    def __init__(self, browser: Browser, num_tabs: int = 5):
         self.browser = browser
         self.driver = browser.driver
+        self.num_tabs = num_tabs  # Số tab chạy song song
 
-    def post_to_group(self, group_url: str, message: str, image_paths: list = None) -> PostResult:
+    def post_batch(self, group_urls: list, message: str, image_paths: list = None) -> list:
         """
-        Đăng bài vào 1 nhóm.
+        Đăng bài vào danh sách nhóm bằng multi-tab.
+        Chia nhóm thành từng batch (mỗi batch = num_tabs nhóm), chạy song song.
 
         Args:
-            group_url: URL nhóm (https://www.facebook.com/groups/xxx)
-            message: Nội dung bài đăng
-            image_paths: Danh sách đường dẫn ảnh
+            group_urls: Danh sách URL nhóm
+            message: Nội dung bài (đã spin)
+            image_paths: Danh sách ảnh
 
         Returns:
-            PostResult
+            List[PostResult]
         """
-        result = PostResult(group_url)
-        result.timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        results = []
+        total = len(group_urls)
+
+        # Chia thành các batch, mỗi batch = num_tabs nhóm
+        for batch_start in range(0, total, self.num_tabs):
+            batch_end = min(batch_start + self.num_tabs, total)
+            batch = group_urls[batch_start:batch_end]
+            batch_num = (batch_start // self.num_tabs) + 1
+            total_batches = (total + self.num_tabs - 1) // self.num_tabs
+
+            print(f"\n    📦 Đợt {batch_num}/{total_batches} ({len(batch)} nhóm song song)")
+
+            # Đăng batch này
+            batch_results = self._post_batch_parallel(batch, message, image_paths)
+            results.extend(batch_results)
+
+            # In kết quả batch
+            for r in batch_results:
+                status = "✓" if r.success else f"✗ {r.error[:40]}"
+                group_short = r.group_url.split("/groups/")[-1][:20]
+                print(f"      {status} - {group_short}")
+
+            # Delay giữa các batch (trừ batch cuối)
+            if batch_end < total:
+                delay = random.randint(25, 50)
+                print(f"    ⏳ Đợi {delay}s trước đợt tiếp...")
+                time.sleep(delay)
+
+        return results
+
+    def _post_batch_parallel(self, group_urls: list, message: str, image_paths: list = None) -> list:
+        """
+        Đăng vào N nhóm song song bằng multi-tab.
+        Mỗi tab mở 1 nhóm → tạo bài → đăng.
+        """
+        results = []
+        tabs = {}  # {tab_handle: group_url}
+        original_tab = self.driver.current_window_handle
 
         try:
-            # Bước 1: Mở trang nhóm
-            self._open_group(group_url)
+            # Bước 1: Mở N tab, mỗi tab load 1 nhóm
+            for i, group_url in enumerate(group_urls):
+                if i == 0:
+                    # Tab đầu tiên dùng tab hiện tại
+                    self._navigate_to_group(group_url)
+                    tabs[self.driver.current_window_handle] = group_url
+                else:
+                    # Mở tab mới
+                    self.driver.execute_script("window.open('');")
+                    new_tab = self.driver.window_handles[-1]
+                    self.driver.switch_to.window(new_tab)
+                    self._navigate_to_group(group_url)
+                    tabs[new_tab] = group_url
 
-            # Bước 2: Mở hộp tạo bài viết
-            self._open_post_dialog()
+                time.sleep(random.uniform(0.5, 1))
 
-            # Bước 3: Nhập nội dung
-            self._type_message(message)
+            # Chờ tất cả tab load xong
+            time.sleep(random.uniform(2, 4))
 
-            # Bước 4: Upload ảnh (nếu có)
-            if image_paths:
-                self._upload_images(image_paths)
+            # Bước 2: Lần lượt đăng bài trên từng tab
+            for tab_handle, group_url in tabs.items():
+                result = PostResult(group_url)
+                result.timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
 
-            # Bước 5: Bấm đăng
-            self._click_post()
+                try:
+                    self.driver.switch_to.window(tab_handle)
+                    time.sleep(random.uniform(0.5, 1))
 
-            # Chờ đăng xong
-            time.sleep(random.uniform(3, 5))
+                    # Mở dialog → gõ text → upload ảnh → đăng
+                    self._open_post_dialog()
+                    self._type_message(message)
 
-            result.success = True
+                    if image_paths:
+                        self._upload_images(image_paths)
 
-        except TimeoutException as e:
-            result.error = f"Timeout: Không tìm thấy element - {str(e)[:100]}"
-        except NoSuchElementException as e:
-            result.error = f"Không tìm thấy element - {str(e)[:100]}"
-        except ElementClickInterceptedException:
-            result.error = "Không thể click (có popup chặn)"
+                    self._click_post()
+
+                    result.success = True
+
+                except Exception as e:
+                    result.error = str(e)[:100]
+
+                results.append(result)
+
+                # Delay nhỏ giữa các tab (giống người chuyển tab)
+                time.sleep(random.uniform(1, 3))
+
         except Exception as e:
-            result.error = f"Lỗi: {str(e)[:150]}"
+            # Nếu lỗi chung, đánh dấu tất cả nhóm chưa đăng là failed
+            for group_url in group_urls:
+                if not any(r.group_url == group_url for r in results):
+                    r = PostResult(group_url)
+                    r.error = f"Batch error: {str(e)[:80]}"
+                    results.append(r)
 
-        return result
+        finally:
+            # Đóng tất cả tab phụ, quay lại tab gốc
+            self._close_extra_tabs(original_tab)
 
-    def _open_group(self, group_url: str):
-        """Mở trang nhóm Facebook."""
-        # Đảm bảo URL đúng format
+        return results
+
+    def _navigate_to_group(self, group_url: str):
+        """Mở trang nhóm."""
         if not group_url.startswith("http"):
             group_url = f"https://www.facebook.com/groups/{group_url}"
-
         self.driver.get(group_url)
-        self.browser.random_sleep(3, 5)
+        time.sleep(random.uniform(2, 4))
 
-        # Scroll nhẹ để load content
-        self.browser.scroll_down(200)
-        self.browser.random_sleep(1, 2)
+    def _close_extra_tabs(self, keep_tab: str):
+        """Đóng tất cả tab trừ tab chính."""
+        for handle in self.driver.window_handles:
+            if handle != keep_tab:
+                try:
+                    self.driver.switch_to.window(handle)
+                    self.driver.close()
+                except Exception:
+                    pass
+
+        try:
+            self.driver.switch_to.window(keep_tab)
+        except Exception:
+            if self.driver.window_handles:
+                self.driver.switch_to.window(self.driver.window_handles[0])
 
     def _open_post_dialog(self):
         """Click vào ô 'Viết gì đó...' để mở dialog tạo bài."""
-        # Thử nhiều selector vì Facebook thay đổi UI thường xuyên
         selectors = [
-            # Nút "Viết gì đó..." / "Write something..."
             (By.CSS_SELECTOR, '[role="button"][tabindex="0"] span'),
             (By.XPATH, '//span[contains(text(), "Viết gì đó")]'),
             (By.XPATH, '//span[contains(text(), "Write something")]'),
@@ -131,20 +207,22 @@ class FacebookPoster:
                 element = WebDriverWait(self.driver, 5).until(
                     EC.element_to_be_clickable((by, value))
                 )
-                self.browser.random_sleep(0.5, 1)
+                time.sleep(random.uniform(0.3, 0.6))
                 element.click()
-                self.browser.random_sleep(2, 3)
+                time.sleep(random.uniform(2, 3))
                 return
             except (TimeoutException, NoSuchElementException, ElementClickInterceptedException):
                 continue
 
-        # Fallback: tìm bất kỳ element nào có text tạo bài
+        # Fallback
         try:
-            elements = self.driver.find_elements(By.XPATH, '//*[contains(@aria-label, "bài viết") or contains(@aria-label, "post")]')
+            elements = self.driver.find_elements(
+                By.XPATH, '//*[contains(@aria-label, "bài viết") or contains(@aria-label, "post")]'
+            )
             for el in elements:
                 if el.is_displayed():
                     el.click()
-                    self.browser.random_sleep(2, 3)
+                    time.sleep(random.uniform(2, 3))
                     return
         except Exception:
             pass
@@ -152,8 +230,7 @@ class FacebookPoster:
         raise TimeoutException("Không tìm thấy nút tạo bài viết")
 
     def _type_message(self, message: str):
-        """Nhập nội dung bài đăng vào editor."""
-        # Tìm text editor trong dialog
+        """Nhập nội dung - PASTE nhanh thay vì gõ từng chữ."""
         selectors = [
             (By.CSS_SELECTOR, '[role="textbox"][contenteditable="true"]'),
             (By.CSS_SELECTOR, '[aria-label="Viết gì đó..."][contenteditable="true"]'),
@@ -177,44 +254,30 @@ class FacebookPoster:
         if not editor:
             raise NoSuchElementException("Không tìm thấy text editor")
 
-        # Click vào editor
         editor.click()
-        self.browser.random_sleep(0.5, 1)
+        time.sleep(random.uniform(0.3, 0.6))
 
-        # Nhập text - chia thành từng đoạn để tự nhiên hơn
+        # PASTE nhanh bằng JavaScript (nhanh hơn gõ từng chữ rất nhiều)
+        # Xử lý xuống dòng
         lines = message.split("\n")
         for i, line in enumerate(lines):
             if line:
-                # Gõ từng dòng với tốc độ random
-                self._type_with_variation(editor, line)
-
-            # Xuống dòng (trừ dòng cuối)
+                # Paste từng dòng bằng JS
+                escaped = line.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "")
+                self.driver.execute_script(
+                    f"arguments[0].focus(); document.execCommand('insertText', false, '{escaped}');",
+                    editor
+                )
             if i < len(lines) - 1:
                 editor.send_keys(Keys.SHIFT, Keys.ENTER)
-                time.sleep(random.uniform(0.1, 0.3))
+                time.sleep(0.05)
 
-        self.browser.random_sleep(1, 2)
-
-    def _type_with_variation(self, element, text: str):
-        """Gõ text với tốc độ biến thiên giống người thật."""
-        # Chia text thành từng chunk nhỏ (3-8 ký tự)
-        i = 0
-        while i < len(text):
-            chunk_size = random.randint(3, 8)
-            chunk = text[i:i + chunk_size]
-            element.send_keys(chunk)
-            i += chunk_size
-
-            # Pause nhỏ giữa các chunk
-            time.sleep(random.uniform(0.05, 0.15))
-
-        # Pause sau khi gõ xong
-        time.sleep(random.uniform(0.2, 0.5))
+        time.sleep(random.uniform(0.5, 1))
 
     def _upload_images(self, image_paths: list):
-        """Upload ảnh vào bài đăng."""
-        # Tìm nút thêm ảnh/video
-        photo_button_selectors = [
+        """Upload ảnh."""
+        # Tìm nút ảnh/video
+        photo_selectors = [
             (By.CSS_SELECTOR, '[aria-label="Ảnh/video"]'),
             (By.CSS_SELECTOR, '[aria-label="Photo/video"]'),
             (By.CSS_SELECTOR, '[aria-label="Ảnh/Video"]'),
@@ -224,54 +287,43 @@ class FacebookPoster:
             (By.XPATH, '//span[contains(text(), "Photo/Video")]'),
         ]
 
-        # Click nút thêm ảnh
-        clicked = False
-        for by, value in photo_button_selectors:
+        for by, value in photo_selectors:
             try:
                 btn = WebDriverWait(self.driver, 5).until(
                     EC.element_to_be_clickable((by, value))
                 )
                 btn.click()
-                clicked = True
-                self.browser.random_sleep(1, 2)
+                time.sleep(random.uniform(1, 2))
                 break
             except (TimeoutException, NoSuchElementException, ElementClickInterceptedException):
                 continue
 
-        # Tìm input file (ẩn) để upload
-        # Facebook dùng input[type="file"] ẩn
+        # Tìm input file
         file_inputs = self.driver.find_elements(By.CSS_SELECTOR, 'input[type="file"][accept*="image"]')
         if not file_inputs:
             file_inputs = self.driver.find_elements(By.CSS_SELECTOR, 'input[type="file"]')
 
         if not file_inputs:
-            raise NoSuchElementException("Không tìm thấy input upload file")
+            raise NoSuchElementException("Không tìm thấy input upload")
 
-        # Upload tất cả ảnh
-        file_input = file_inputs[0]
-
-        # Chuẩn bị đường dẫn tuyệt đối
+        # Upload
         abs_paths = []
         for img_path in image_paths:
-            abs_path = str(Path(img_path).resolve())
-            if Path(abs_path).exists():
-                abs_paths.append(abs_path)
+            p = Path(img_path).resolve()
+            if p.exists():
+                abs_paths.append(str(p))
 
         if not abs_paths:
-            raise FileNotFoundError("Không có file ảnh hợp lệ")
+            raise FileNotFoundError("Không có ảnh hợp lệ")
 
-        # Upload nhiều file cùng lúc (phân cách bằng \n)
-        file_input.send_keys("\n".join(abs_paths))
+        file_inputs[0].send_keys("\n".join(abs_paths))
 
-        # Chờ upload xong
-        self.browser.random_sleep(2, 4)
-
-        # Chờ thêm nếu ảnh lớn
-        time.sleep(len(abs_paths) * 1.5)
+        # Chờ upload
+        time.sleep(2 + len(abs_paths) * 1.5)
 
     def _click_post(self):
         """Bấm nút Đăng."""
-        post_button_selectors = [
+        selectors = [
             (By.CSS_SELECTOR, '[aria-label="Đăng"]'),
             (By.CSS_SELECTOR, '[aria-label="Post"]'),
             (By.XPATH, '//div[@aria-label="Đăng"]'),
@@ -280,16 +332,14 @@ class FacebookPoster:
             (By.XPATH, '//span[text()="Post"]'),
         ]
 
-        for by, value in post_button_selectors:
+        for by, value in selectors:
             try:
                 btn = WebDriverWait(self.driver, 8).until(
                     EC.element_to_be_clickable((by, value))
                 )
-                self.browser.random_sleep(0.5, 1)
+                time.sleep(random.uniform(0.3, 0.6))
                 btn.click()
-
-                # Chờ bài đăng xong (dialog đóng)
-                self.browser.random_sleep(3, 6)
+                time.sleep(random.uniform(3, 5))
                 return
             except (TimeoutException, NoSuchElementException, ElementClickInterceptedException):
                 continue

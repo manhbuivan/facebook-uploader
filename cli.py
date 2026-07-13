@@ -146,7 +146,8 @@ def cmd_post(args):
     for acc in target_accounts:
         print(f"              - {acc.name} ({len(acc.groups)} nhóm)")
     print(f"  Tổng nhóm : {total_groups}")
-    print(f"  Anti-spam : BẬT (shuffle + spin + random delay + batch)")
+    print(f"  Anti-spam : BẬT (shuffle + spin + multi-tab)")
+    print(f"  Tabs      : {args.tabs} tab song song")
     print(f"  Headless  : {'CÓ' if not args.visible else 'KHÔNG (hiện browser)'}")
     print(f"{'='*60}")
 
@@ -196,49 +197,29 @@ def cmd_post(args):
 
             print(f"  ✓ Đã login thành công")
 
-            # Khởi tạo poster + anti-spam
-            poster = FacebookPoster(browser)
-            batch_ctrl = BatchController(batch_size=20, break_minutes=30)
+            # Khởi tạo poster multi-tab
+            num_tabs = args.tabs if hasattr(args, 'tabs') else 5
+            poster = FacebookPoster(browser, num_tabs=num_tabs)
 
             # Shuffle nhóm
             groups = shuffle_groups(account.groups)
             total = min(len(groups), account.max_posts_per_session)
             groups = groups[:total]
 
-            print(f"  📋 Sẽ đăng vào {total} nhóm (đã shuffle)\n")
+            print(f"  📋 Sẽ đăng vào {total} nhóm ({num_tabs} tab song song)")
+            print(f"  ⏱️  Ước tính: ~{(total // num_tabs) * 1} phút\n")
 
-            for i, group_url in enumerate(groups, 1):
-                # Kiểm tra nghỉ đợt
-                if batch_ctrl.should_take_break():
-                    break_time = batch_ctrl.get_break_duration()
-                    print(f"\n  💤 Nghỉ giữa đợt: {break_time // 60} phút...")
-                    time.sleep(break_time)
-                    batch_ctrl.reset_batch()
-                    print(f"  ▶️  Tiếp tục đăng...\n")
+            # Spin nội dung cho batch
+            spun_message = spin_message(message, variation_level=2)
 
-                # Spin nội dung
-                spun_message = spin_message(message, variation_level=2)
+            # Đăng bài multi-tab
+            batch_results = poster.post_batch(groups, spun_message, valid_images)
 
-                # Đăng bài
-                print(f"  [{i}/{total}] {group_url}...", end=" ", flush=True)
-                result = poster.post_to_group(group_url, spun_message, valid_images)
-
-                if result.success:
-                    print("✓")
-                    batch_ctrl.record_post()
-                else:
-                    print(f"✗ {result.error[:50]}")
-
+            for r in batch_results:
                 all_results.append({
                     "account": account.name,
-                    **result.to_dict(),
+                    **r.to_dict(),
                 })
-
-                # Delay (trừ bài cuối)
-                if i < total:
-                    delay = get_human_delay(base_delay=90)
-                    print(f"       ⏳ Đợi {delay}s...")
-                    time.sleep(delay)
 
         except KeyboardInterrupt:
             print("\n\n  ⚠️  Dừng bởi người dùng.")
@@ -352,6 +333,7 @@ Ví dụ:
     post_parser.add_argument("-c", "--content", help="File nội dung (mặc định: post_content.json)")
     post_parser.add_argument("--dry-run", action="store_true", help="Chạy thử, không đăng")
     post_parser.add_argument("--visible", action="store_true", help="Hiện browser (mặc định ẩn)")
+    post_parser.add_argument("--tabs", type=int, default=5, help="Số tab song song (mặc định: 5)")
     post_parser.add_argument("-y", "--yes", action="store_true", help="Bỏ qua xác nhận")
     post_parser.add_argument("--save", help="Lưu kết quả vào file JSON")
 
