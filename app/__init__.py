@@ -1,3 +1,3 @@
-"""Facebook Group Auto-Uploader - Core Package."""
+"""Facebook Group Auto-Uploader - Selenium Edition."""
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"

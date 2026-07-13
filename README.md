@@ -1,16 +1,23 @@
-# Facebook Group Uploader
+# Facebook Group Uploader v2
 
-Đăng bài (text + ảnh + video) vào nhiều nhóm Facebook cùng lúc.  
-Hỗ trợ cả CLI (dùng ngay) và API server (cho app sau này).
+Đăng bài (text + ảnh) vào 50-100 nhóm Facebook / ngày / tài khoản.  
+Dùng Selenium (tự động hoá trình duyệt), không cần Facebook App hay API token.  
+Hỗ trợ nhiều tài khoản xoay vòng.
 
 ## Flow hoạt động
 
 ```
-1. Nhập nội dung bài đăng (1 nội dung cho tất cả nhóm)
-2. Chọn ảnh/video từ máy đính kèm
-3. Chọn danh sách nhóm muốn đăng
-4. Tool tự động đăng bài giống nhau vào từng nhóm (có delay)
-5. Hiển thị kết quả: thành công / thất bại
+1. Login 1 lần → tool lưu cookie (không cần đăng nhập lại)
+2. Soạn nội dung + ảnh vào post_content.json
+3. Paste link nhóm vào accounts/account_X.json
+4. Chạy: python cli.py post
+5. Tool tự:
+   - Shuffle thứ tự nhóm
+   - Spin nội dung nhẹ mỗi bài (anti-spam)
+   - Đăng bài + upload ảnh
+   - Random delay 1-3 phút giữa mỗi bài
+   - Nghỉ 20-40 phút sau mỗi 20 nhóm
+   - Chuyển TK tiếp theo
 ```
 
 ## Cấu trúc project
@@ -18,16 +25,18 @@ Hỗ trợ cả CLI (dùng ngay) và API server (cho app sau này).
 ```
 facebook-uploader/
 ├── app/
-│   ├── __init__.py         # Package init
-│   ├── config.py           # Quản lý cấu hình
-│   ├── models.py           # Data models (Post, Group, Result...)
-│   ├── media.py            # Xử lý & validate ảnh/video
-│   ├── facebook_api.py     # Core Facebook Graph API
-│   └── uploader.py         # Orchestrator đăng bài hàng loạt
+│   ├── __init__.py
+│   ├── browser.py          # Điều khiển Chrome (Selenium)
+│   ├── poster.py           # Logic đăng bài (text + ảnh)
+│   ├── account_manager.py  # Quản lý multi-account + cookie
+│   └── antispam.py         # Anti-spam (spin, delay, batch)
+├── accounts/
+│   ├── account_1.json      # Config TK 1 + danh sách nhóm
+│   └── account_2.json      # Config TK 2 + danh sách nhóm
+├── cookies/                # Cookie đã lưu (auto-generated)
+├── images/                 # Ảnh đính kèm bài đăng
+├── post_content.json       # Nội dung bài đăng
 ├── cli.py                  # Giao diện dòng lệnh
-├── server.py               # API server (FastAPI) cho app
-├── .env.example            # Cấu hình mẫu
-├── .gitignore
 ├── requirements.txt
 └── README.md
 ```
@@ -37,166 +46,112 @@ facebook-uploader/
 ```bash
 cd facebook-uploader
 pip install -r requirements.txt
-cp .env.example .env
 ```
 
-Sửa file `.env` → điền token và group IDs.
+Cần có Chrome browser đã cài trên máy.
 
-## Sử dụng CLI
+## Sử dụng
 
-### Đăng bài text
+### 1. Login tài khoản (chỉ 1 lần)
 
 ```bash
-python cli.py post -m "Xin chào mọi người!"
+# Login TK 1
+python cli.py login --account 1
+
+# Login TK 2
+python cli.py login --account 2
 ```
 
-### Đăng bài + ảnh
+Browser mở ra → bạn tự login Facebook → quay lại terminal bấm Enter → cookie được lưu.
+
+### 2. Thêm nhóm vào account
+
+Mở file `accounts/account_1.json`, paste link nhóm vào:
+
+```json
+{
+  "name": "TK Chính",
+  "cookie_file": "cookies/account_1_cookies.json",
+  "groups": [
+    "https://www.facebook.com/groups/123456789",
+    "https://www.facebook.com/groups/987654321",
+    "https://www.facebook.com/groups/111222333"
+  ],
+  "max_posts_per_session": 50,
+  "enabled": true
+}
+```
+
+### 3. Soạn nội dung bài đăng
+
+Mở file `post_content.json`:
+
+```json
+{
+  "message": "Nội dung bài đăng dài ở đây.\n\nXuống dòng bằng \\n\n\nViết bao nhiêu cũng được.",
+  "images": [
+    "./images/anh1.jpg",
+    "./images/anh2.png"
+  ]
+}
+```
+
+Copy ảnh vào thư mục `images/`.
+
+### 4. Đăng bài
 
 ```bash
-python cli.py post -m "Ảnh mới nè" -f photo1.jpg photo2.png
-```
+# Chạy thử (không đăng thật)
+python cli.py post --dry-run
 
-### Đăng bài + video
+# Đăng bằng tất cả TK
+python cli.py post
 
-```bash
-python cli.py post -m "Video hay" -f video.mp4
-```
+# Đăng bằng TK 1 thôi
+python cli.py post --account 1
 
-### Đăng bài + lấy tất cả media từ folder
+# Bỏ qua xác nhận
+python cli.py post -y
 
-```bash
-python cli.py post -m "Bộ sưu tập mới" --dir ./media_folder
-```
-
-### Đăng bài + link
-
-```bash
-python cli.py post -m "Xem bài này" -l "https://example.com"
-```
-
-### Chạy thử (không đăng thật)
-
-```bash
-python cli.py post -m "Test" -f img.jpg --dry-run
-```
-
-### Đăng vào nhóm cụ thể (ghi đè .env)
-
-```bash
-python cli.py post -m "Hello" -g "111222333,444555666"
-```
-
-### Kiểm tra token
-
-```bash
-python cli.py verify
-```
-
-### Xem danh sách nhóm
-
-```bash
-python cli.py groups
-```
-
-## Sử dụng API Server
-
-Chạy server:
-
-```bash
-python server.py
-```
-
-Server chạy tại `http://localhost:8000`, docs tự động tại `http://localhost:8000/docs`.
-
-### Endpoints
-
-| Method | Endpoint | Mô tả |
-|--------|----------|--------|
-| POST | `/api/verify` | Kiểm tra token |
-| POST | `/api/groups` | Lấy danh sách nhóm |
-| POST | `/api/post/text` | Đăng bài text/link |
-| POST | `/api/post/media` | Đăng bài kèm ảnh/video |
-
-### Ví dụ gọi API (curl)
-
-```bash
-# Verify token
-curl -X POST http://localhost:8000/api/verify \
-  -H "Content-Type: application/json" \
-  -d '{"access_token": "YOUR_TOKEN"}'
-
-# Đăng bài text
-curl -X POST http://localhost:8000/api/post/text \
-  -H "Content-Type: application/json" \
-  -d '{
-    "access_token": "YOUR_TOKEN",
-    "group_ids": ["123456", "789012"],
-    "message": "Hello from API!"
-  }'
-
-# Đăng bài kèm media
-curl -X POST http://localhost:8000/api/post/media \
-  -F "access_token=YOUR_TOKEN" \
-  -F "group_ids=123456,789012" \
-  -F "message=Ảnh mới" \
-  -F "files=@photo1.jpg" \
-  -F "files=@photo2.png"
-```
-
-## Sử dụng như Python module
-
-```python
-from app.config import AppConfig
-from app.models import PostContent
-from app.media import MediaHandler
-from app.uploader import GroupUploader
-
-# Cấu hình
-config = AppConfig(
-    access_token="your_token",
-    group_ids=["123456789", "987654321"],
-    post_delay=30,
-)
-
-# Chuẩn bị media
-media = MediaHandler(config)
-files, errors = media.prepare_multiple(["photo1.jpg", "video.mp4"])
-
-# Tạo nội dung (giống nhau cho mọi nhóm)
-content = PostContent(
-    message="Bài đăng chung cho tất cả nhóm!",
-    media_files=files,
-)
-
-# Đăng bài
-uploader = GroupUploader(config)
-session = uploader.upload(content)
-
-# Xem kết quả
-print(f"Thành công: {session.success_count}/{session.total}")
+# Hiện browser (để debug)
+python cli.py post --visible
 
 # Lưu kết quả
-uploader.save_session(session, "results.json")
+python cli.py post --save results.json
 ```
 
-## Cách lấy Access Token
+### 5. Kiểm tra & quản lý
 
-1. Vào [Facebook Developer](https://developers.facebook.com/) → tạo App
-2. Tools → Graph API Explorer
-3. Chọn App → thêm permission `publish_to_groups`
-4. Generate token
-5. (Nên) Đổi sang long-lived token (60 ngày):
-   ```
-   GET /oauth/access_token?grant_type=fb_exchange_token
-       &client_id={app-id}&client_secret={app-secret}
-       &fb_exchange_token={short-lived-token}
-   ```
+```bash
+# Xem danh sách TK
+python cli.py accounts
+
+# Kiểm tra cookie còn sống
+python cli.py verify
+python cli.py verify --account 1
+```
+
+## Anti-Spam (tự động)
+
+| Kỹ thuật | Mô tả |
+|----------|--------|
+| Spin text | Chèn invisible char + thêm emoji → mỗi bài hash khác |
+| Random delay | 60-160s giữa mỗi bài (không đều) |
+| Batch | Nghỉ 20-40 phút sau mỗi 20 nhóm |
+| Shuffle | Đăng nhóm theo thứ tự ngẫu nhiên |
+| Human typing | Gõ text theo chunk, tốc độ biến thiên |
+
+## Config cho 50-100 nhóm/TK/ngày
+
+Trong `accounts/account_X.json`:
+- `max_posts_per_session`: 50 (an toàn) → 100 (aggressive)
+- Delay mặc định: ~90s/bài = ~25 bài/45 phút + 30 phút nghỉ
+- Tổng thời gian: ~3-5 tiếng cho 50-100 nhóm
 
 ## Lưu ý
 
-- **Rate Limit**: Delay tối thiểu 30s giữa mỗi bài đăng
-- **Token**: User token hết hạn nhanh, nên dùng long-lived token
-- **Video**: Facebook cho upload tối đa 1 video/post
-- **Nhiều ảnh**: Hỗ trợ đăng nhiều ảnh trong 1 bài
-- **Bảo mật**: Không commit file `.env`
-- **Spam**: Đăng quá nhiều có thể bị khoá tài khoản
+- **Cookie hết hạn**: Thường sau 30-90 ngày. Khi bị, chạy `login` lại.
+- **Checkpoint**: Nếu FB bắt xác minh → dừng tool, xác minh thủ công, login lại.
+- **Headless**: Mặc định ẩn browser. Dùng `--visible` khi debug.
+- **Ảnh**: Hỗ trợ JPG, PNG, WEBP. Nhiều ảnh được.
+- **Không commit cookies**: Thư mục `cookies/` đã trong `.gitignore`.

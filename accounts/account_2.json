@@ -1,0 +1,10 @@
+{
+  "name": "TK Phụ 1",
+  "cookie_file": "cookies/account_2_cookies.json",
+  "groups": [
+    "https://www.facebook.com/groups/444555666",
+    "https://www.facebook.com/groups/777888999"
+  ],
+  "max_posts_per_session": 50,
+  "enabled": true
+}

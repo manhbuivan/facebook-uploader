@@ -1,43 +1,35 @@
 """
 Anti-Spam Module - Tránh bị Facebook đánh dấu spam.
 
-Các kỹ thuật:
+Kỹ thuật:
 1. Random delay: Không đăng đều đặn, thêm random vào delay
-2. Spin text: Biến đổi nhẹ nội dung mỗi bài (thêm emoji, thay từ đồng nghĩa)
+2. Spin text: Biến đổi nhẹ nội dung mỗi bài (thêm emoji, invisible char)
 3. Shuffle order: Đăng nhóm theo thứ tự ngẫu nhiên
-4. Rate control: Giới hạn số bài/giờ, tự nghỉ nếu đăng nhiều
-5. Session gap: Nghỉ dài giữa các đợt đăng
+4. Rate control: Giới hạn số bài/đợt, nghỉ giữa các đợt
+5. Batch posting: Chia nhóm thành từng đợt 25 nhóm
 """
 
 import random
 import time
 from datetime import datetime, timedelta
-from typing import Optional
 
 
 # ============================================================
 # SPIN TEXT - Biến đổi nội dung nhẹ mỗi lần đăng
 # ============================================================
 
-# Các emoji phổ biến, thêm vào cuối bài ngẫu nhiên
 EMOJI_POOL = [
     "👍", "🔥", "✅", "💯", "⭐", "🎉", "💪", "👏",
     "📢", "📌", "🙏", "❤️", "😊", "🤝", "💼", "🏷️",
     "📣", "✨", "🎯", "💡", "🌟", "👉", "📍", "🔔",
 ]
 
-# Dấu câu kết thúc thay thế
-ENDING_VARIANTS = [
-    ".", "!", "..", " .", " !", "~", " ~",
-]
-
-# Các từ đệm có thể thêm/bỏ ở đầu bài
 FILLER_PREFIXES = [
-    "", "", "",  # 60% không thêm gì
+    "", "", "", "",  # 60% không thêm gì
     "📢 ", "👉 ", "⭐ ", "🔔 ", "📌 ",
 ]
 
-# Các ký tự Unicode trông giống nhau (zero-width, invisible)
+# Ký tự invisible - Facebook không hiển thị nhưng hash khác
 INVISIBLE_CHARS = [
     "\u200b",  # zero-width space
     "\u200c",  # zero-width non-joiner
@@ -48,165 +40,120 @@ INVISIBLE_CHARS = [
 
 def spin_message(original: str, variation_level: int = 2) -> str:
     """
-    Biến đổi nhẹ nội dung bài đăng để mỗi bài không giống hệt nhau.
-    Facebook detect spam dựa trên nội dung trùng lặp 100%.
+    Biến đổi nhẹ nội dung bài đăng.
+    Mỗi bài sẽ hơi khác nhau để tránh duplicate detection.
 
     Args:
         original: Nội dung gốc
         variation_level: 1=nhẹ, 2=vừa, 3=mạnh
 
     Returns:
-        Nội dung đã biến đổi nhẹ (vẫn giữ ý nghĩa gốc)
+        Nội dung đã biến đổi (vẫn giữ ý nghĩa gốc)
     """
     text = original.strip()
 
     if variation_level >= 1:
-        # Chèn invisible char ngẫu nhiên vào giữa text
-        # Facebook không hiển thị nhưng hashing sẽ khác
-        pos = random.randint(len(text) // 3, len(text) * 2 // 3)
-        invisible = random.choice(INVISIBLE_CHARS)
-        text = text[:pos] + invisible + text[pos:]
+        # Chèn 1-2 invisible char vào vị trí random
+        num_inserts = random.randint(1, 2)
+        for _ in range(num_inserts):
+            pos = random.randint(len(text) // 4, len(text) * 3 // 4)
+            invisible = random.choice(INVISIBLE_CHARS)
+            text = text[:pos] + invisible + text[pos:]
 
     if variation_level >= 2:
         # Thêm prefix emoji ngẫu nhiên
         prefix = random.choice(FILLER_PREFIXES)
         text = prefix + text
 
-        # Thêm 1-2 emoji cuối bài
-        num_emoji = random.randint(0, 2)
-        if num_emoji > 0:
-            emojis = random.sample(EMOJI_POOL, num_emoji)
-            text = text.rstrip() + " " + " ".join(emojis)
+        # 50% chance thêm 1 emoji cuối bài
+        if random.random() < 0.5:
+            emoji = random.choice(EMOJI_POOL)
+            text = text.rstrip() + " " + emoji
 
     if variation_level >= 3:
-        # Thêm dòng trống + emoji ngẫu nhiên ở cuối
-        extra_line = random.choice([
-            "", "", "",  # 60% không thêm
-            f"\n\n{random.choice(EMOJI_POOL)}",
-            f"\n\n---",
-            f"\n\n.",
-        ])
-        text += extra_line
+        # Thêm random spaces hoặc dòng trống
+        if random.random() < 0.3:
+            text += "\n\n" + random.choice(EMOJI_POOL)
 
     return text
 
 
 # ============================================================
-# RANDOM DELAY - Delay không đều để giống người thật
+# RANDOM DELAY - Delay không đều giống người thật
 # ============================================================
 
-def get_human_delay(base_delay: int) -> int:
+def get_human_delay(base_delay: int = 90) -> int:
     """
-    Tính delay ngẫu nhiên giống hành vi người dùng thật.
-    Không ai đăng bài đều đặn 30s/bài.
+    Tính delay ngẫu nhiên giống người thật.
+    Base mặc định 90s (1.5 phút) cho 50-100 nhóm/ngày.
 
     Args:
         base_delay: Delay cơ bản (giây)
 
     Returns:
-        Delay thực tế (giây), dao động ±50% quanh base
+        Delay thực tế (giây)
     """
-    # Random ±50% quanh base delay
+    # Random ±50% quanh base
     min_delay = int(base_delay * 0.6)
     max_delay = int(base_delay * 1.8)
-
     delay = random.randint(min_delay, max_delay)
 
-    # 20% chance thêm "micro-break" (nghỉ thêm 30-90s)
-    if random.random() < 0.2:
-        delay += random.randint(30, 90)
+    # 15% chance nghỉ thêm 30-120s (giả vờ đọc feed)
+    if random.random() < 0.15:
+        delay += random.randint(30, 120)
 
     return delay
 
 
 # ============================================================
-# RATE CONTROL - Giới hạn tốc độ đăng bài
+# BATCH CONTROL - Chia đợt, nghỉ giữa các đợt
 # ============================================================
 
-class RateController:
+class BatchController:
     """
-    Quản lý tốc độ đăng bài để tránh trigger spam detection.
+    Quản lý đăng bài theo đợt.
+    Chia nhóm thành từng batch, nghỉ dài giữa các batch.
 
-    Rules:
-    - Tối đa 10 bài/giờ
-    - Tối đa 30 bài/ngày
-    - Nghỉ 5-10 phút sau mỗi 5 bài
-    - Nghỉ 30-60 phút sau mỗi 15 bài
+    Config cho 50-100 nhóm/ngày:
+    - Batch size: 20-25 nhóm
+    - Delay giữa bài: 1-3 phút
+    - Nghỉ giữa batch: 20-40 phút
     """
 
-    def __init__(self, max_per_hour: int = 10, max_per_day: int = 30):
-        self.max_per_hour = max_per_hour
-        self.max_per_day = max_per_day
-        self.posts_this_session = 0
-        self.session_start = datetime.now()
-        self.post_timestamps = []
+    def __init__(self, batch_size: int = 20, break_minutes: int = 30):
+        self.batch_size = batch_size
+        self.break_minutes = break_minutes
+        self.posts_in_batch = 0
+        self.total_posts = 0
 
-    def can_post(self) -> tuple:
-        """
-        Kiểm tra có thể đăng tiếp không.
+    def should_take_break(self) -> bool:
+        """Kiểm tra có cần nghỉ giữa đợt không."""
+        return self.posts_in_batch >= self.batch_size
 
-        Returns:
-            (can_post: bool, wait_seconds: int, reason: str)
-        """
-        now = datetime.now()
-
-        # Xoá timestamps cũ hơn 24h
-        self.post_timestamps = [
-            ts for ts in self.post_timestamps
-            if now - ts < timedelta(hours=24)
-        ]
-
-        # Check limit/giờ
-        posts_last_hour = sum(
-            1 for ts in self.post_timestamps
-            if now - ts < timedelta(hours=1)
-        )
-        if posts_last_hour >= self.max_per_hour:
-            wait = 3600 - int((now - self.post_timestamps[-self.max_per_hour]).total_seconds())
-            return False, max(wait, 60), f"Đã đạt {self.max_per_hour} bài/giờ"
-
-        # Check limit/ngày
-        posts_today = sum(
-            1 for ts in self.post_timestamps
-            if now - ts < timedelta(hours=24)
-        )
-        if posts_today >= self.max_per_day:
-            return False, 3600, f"Đã đạt {self.max_per_day} bài/ngày"
-
-        return True, 0, ""
+    def get_break_duration(self) -> int:
+        """Tính thời gian nghỉ giữa đợt (giây)."""
+        # Random ±30% quanh break_minutes
+        base = self.break_minutes * 60
+        min_break = int(base * 0.7)
+        max_break = int(base * 1.3)
+        return random.randint(min_break, max_break)
 
     def record_post(self):
         """Ghi nhận 1 bài đã đăng."""
-        self.post_timestamps.append(datetime.now())
-        self.posts_this_session += 1
+        self.posts_in_batch += 1
+        self.total_posts += 1
 
-    def get_break_time(self) -> int:
-        """
-        Tính thời gian nghỉ giữa chừng (nếu cần).
-        Trả về 0 nếu không cần nghỉ.
-        """
-        n = self.posts_this_session
-
-        # Sau mỗi 5 bài: nghỉ 3-8 phút
-        if n > 0 and n % 5 == 0:
-            return random.randint(180, 480)
-
-        # Sau mỗi 15 bài: nghỉ 20-40 phút
-        if n > 0 and n % 15 == 0:
-            return random.randint(1200, 2400)
-
-        return 0
+    def reset_batch(self):
+        """Reset counter sau khi nghỉ."""
+        self.posts_in_batch = 0
 
 
 # ============================================================
-# SHUFFLE GROUPS - Đăng theo thứ tự ngẫu nhiên
+# SHUFFLE GROUPS
 # ============================================================
 
-def shuffle_groups(group_ids: list) -> list:
-    """
-    Xáo trộn thứ tự nhóm.
-    Không đăng theo thứ tự cố định để tránh pattern detection.
-    """
-    shuffled = group_ids.copy()
+def shuffle_groups(group_urls: list) -> list:
+    """Xáo trộn thứ tự nhóm."""
+    shuffled = group_urls.copy()
     random.shuffle(shuffled)
     return shuffled

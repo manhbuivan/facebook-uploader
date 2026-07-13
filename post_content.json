@@ -1,15 +1,11 @@
 {
-  "_hướng_dẫn": "Điền nội dung bài đăng vào đây. Tool sẽ đọc file này khi đăng bài.",
+  "_hướng_dẫn": "Điền nội dung bài đăng + danh sách ảnh vào đây. Tool sẽ đọc file này khi đăng.",
 
-  "message": "Paste nội dung bài đăng dài ở đây.\n\nCó thể xuống dòng bằng \\n\n\nViết bao nhiêu cũng được, không giới hạn.",
+  "message": "Paste nội dung bài đăng dài ở đây.\n\nXuống dòng bằng \\n\n\nViết bao nhiêu cũng được, không giới hạn.\n\nĐây là nội dung sẽ được đăng vào TẤT CẢ nhóm (anti-spam sẽ tự biến đổi nhẹ mỗi bài).",
 
-  "link": "",
-
-  "media_files": [
-    "./media/anh1.jpg",
-    "./media/anh2.png",
-    "./media/video.mp4"
-  ],
-
-  "media_dir": ""
+  "images": [
+    "./images/anh1.jpg",
+    "./images/anh2.png",
+    "./images/anh3.jpg"
+  ]
 }

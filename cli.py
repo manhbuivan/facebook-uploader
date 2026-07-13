@@ -1,27 +1,31 @@
 #!/usr/bin/env python3
 """
-CLI Interface - Giao diện dòng lệnh cho Facebook Group Uploader.
+CLI Interface - Facebook Group Uploader (Selenium Edition)
 
 Sử dụng:
-    python cli.py post -m "Nội dung" -f ảnh1.jpg ảnh2.png video.mp4
-    python cli.py post -m "Nội dung" --dir ./media_folder
-    python cli.py verify
-    python cli.py groups
+    python cli.py login --account 1          # Login TK, lưu cookie
+    python cli.py post                       # Đăng bài tất cả TK
+    python cli.py post --account 1           # Đăng bài bằng TK 1
+    python cli.py post --dry-run             # Chạy thử
+    python cli.py accounts                   # Xem danh sách TK
+    python cli.py verify --account 1         # Kiểm tra cookie TK
 """
 
 import sys
 import json
+import time
 import argparse
 from pathlib import Path
+from datetime import datetime
 
-from app.config import AppConfig
-from app.models import PostContent, PostStatus
-from app.media import MediaHandler
-from app.uploader import GroupUploader, load_groups_from_file
+from app.browser import Browser
+from app.poster import FacebookPoster, PostResult
+from app.account_manager import AccountManager, Account
+from app.antispam import spin_message, get_human_delay, shuffle_groups, BatchController
 
 
 def load_post_content(filepath: str = "post_content.json") -> dict:
-    """Đọc nội dung bài đăng từ file JSON."""
+    """Đọc nội dung bài đăng từ file."""
     path = Path(filepath)
     if not path.exists():
         return None
@@ -30,251 +34,344 @@ def load_post_content(filepath: str = "post_content.json") -> dict:
         return json.load(f)
 
 
+# ============================================================
+# COMMAND: LOGIN
+# ============================================================
+
+def cmd_login(args):
+    """Mở browser để user login, lưu cookie."""
+    manager = AccountManager()
+    accounts = manager.load_all()
+
+    # Nếu chỉ định account
+    if args.account:
+        account = manager.get_account(args.account)
+        if not account:
+            # Tạo account mới
+            print(f"\n  Account {args.account} chưa tồn tại. Tạo mới...")
+            name = input("  Tên tài khoản (VD: TK Mạnh 1): ").strip() or f"Account {args.account}"
+            filepath = manager.create_account_config(name, int(args.account))
+            account = Account.from_file(filepath)
+            print(f"  ✓ Đã tạo config: {filepath}")
+
+        print(f"\n  🔐 Login tài khoản: {account.name}")
+        manager.login_account(account)
+        return
+
+    # Không chỉ định → hỏi
+    print("\n  Chọn account để login:")
+    if accounts:
+        for i, acc in enumerate(accounts, 1):
+            print(f"    {i}. {acc.name}")
+    print(f"    {len(accounts) + 1}. Tạo account mới")
+
+    choice = input("\n  Chọn số: ").strip()
+
+    try:
+        idx = int(choice)
+        if idx <= len(accounts):
+            account = accounts[idx - 1]
+        else:
+            name = input("  Tên tài khoản: ").strip() or f"Account {idx}"
+            filepath = manager.create_account_config(name, idx)
+            account = Account.from_file(filepath)
+            print(f"  ✓ Đã tạo config: {filepath}")
+    except (ValueError, IndexError):
+        print("  ❌ Lựa chọn không hợp lệ")
+        return
+
+    print(f"\n  🔐 Login tài khoản: {account.name}")
+    manager.login_account(account)
+
+
+# ============================================================
+# COMMAND: POST
+# ============================================================
+
 def cmd_post(args):
-    """Đăng bài vào các nhóm."""
-    config = AppConfig.from_env()
-
-    # Đọc nhóm: ưu tiên --groups > groups.json > .env
-    if args.groups:
-        config.group_ids = [g.strip() for g in args.groups.split(",")]
-    else:
-        groups_from_file = load_groups_from_file()
-        if groups_from_file:
-            config.group_ids = groups_from_file
-
-    # Override delay
-    if args.delay:
-        config.post_delay = args.delay
-
-    # Validate config
-    errors = config.validate()
-    if errors:
-        print(f"\n❌ Lỗi cấu hình:")
-        for e in errors:
-            print(f"   - {e}")
-        print(f"\n   💡 Hãy điền thông tin vào file .env và groups.json")
-        sys.exit(1)
-
-    # ============================================================
-    # ĐỌC NỘI DUNG: ưu tiên --content-file > post_content.json > CLI args
-    # ============================================================
-    message = args.message
-    link = args.link
-    file_list = args.files or []
-    media_dir = args.dir
-
-    # Đọc từ file nội dung
-    content_file = args.content_file or "post_content.json"
+    """Đăng bài vào các nhóm Facebook."""
+    # Đọc nội dung bài đăng
+    content_file = args.content or "post_content.json"
     post_data = load_post_content(content_file)
 
-    if post_data and not args.message:
-        # Đọc message từ file
-        message = post_data.get("message", "")
-        if not message:
-            print("❌ Thiếu 'message' trong file nội dung")
-            sys.exit(1)
-
-        # Đọc link từ file
-        if not link and post_data.get("link"):
-            link = post_data["link"]
-
-        # Đọc danh sách media từ file
-        if not file_list and post_data.get("media_files"):
-            file_list = post_data["media_files"]
-
-        # Đọc media_dir từ file
-        if not media_dir and post_data.get("media_dir"):
-            media_dir = post_data["media_dir"]
-
-        print(f"  📄 Đọc nội dung từ: {content_file}")
-
-    elif not message:
-        # Không có message từ CLI cũng không có file
-        print("❌ Thiếu nội dung bài đăng.")
-        print("   Dùng: -m \"nội dung\" hoặc điền vào post_content.json")
+    if not post_data:
+        print(f"\n  ❌ Không tìm thấy file: {content_file}")
+        print(f"     Tạo file post_content.json và điền nội dung.")
         sys.exit(1)
 
-    # ============================================================
-    # CHUẨN BỊ MEDIA
-    # ============================================================
-    media_files = []
-    media_handler = MediaHandler(config)
+    message = post_data.get("message", "")
+    image_paths = post_data.get("images", [])
 
-    if file_list:
-        media_files, media_errors = media_handler.prepare_multiple(file_list)
-        if media_errors:
-            print("\n⚠️  Một số file không hợp lệ:")
-            for err in media_errors:
-                print(f"   - {err}")
-            if not media_files:
-                print("\n❌ Không có file media hợp lệ nào.")
-                sys.exit(1)
-            print()
+    if not message:
+        print("  ❌ Thiếu 'message' trong file nội dung")
+        sys.exit(1)
 
-    elif media_dir:
-        media_files = media_handler.scan_directory(media_dir)
-        if not media_files:
-            print(f"\n⚠️  Không tìm thấy file media trong: {media_dir}")
+    # Load accounts
+    manager = AccountManager()
+    accounts = manager.load_all()
 
-    # Tạo nội dung bài đăng
-    content = PostContent(
-        message=message,
-        media_files=media_files,
-        link=link,
-    )
+    if not accounts:
+        print("\n  ❌ Chưa có account nào.")
+        print("     Chạy: python cli.py login --account 1")
+        sys.exit(1)
 
-    # Hiển thị thông tin trước khi đăng
-    antispam_on = not getattr(args, 'no_antispam', False)
+    # Chọn account
+    if args.account:
+        account = manager.get_account(args.account)
+        if not account:
+            print(f"  ❌ Không tìm thấy account: {args.account}")
+            sys.exit(1)
+        target_accounts = [account]
+    else:
+        target_accounts = accounts
+
+    # Validate ảnh
+    valid_images = []
+    for img in image_paths:
+        if Path(img).exists():
+            valid_images.append(str(Path(img).resolve()))
+        else:
+            print(f"  ⚠️  Ảnh không tồn tại: {img}")
+
+    # Hiển thị thông tin
+    total_groups = sum(len(a.groups) for a in target_accounts)
     print(f"\n{'='*60}")
-    print(f"  FACEBOOK GROUP UPLOADER")
+    print(f"  FACEBOOK GROUP UPLOADER v2 (Selenium)")
     print(f"{'='*60}")
-    print(f"  Nội dung  : {content.message[:80]}{'...' if len(content.message) > 80 else ''}")
-    print(f"  Link      : {content.link or '(không)'}")
-    print(f"  Media     : {len(media_files)} file(s)")
-    for mf in media_files:
-        print(f"              - {mf.filename} ({mf.media_type.value}, {mf.size_mb}MB)")
-    print(f"  Nhóm      : {len(config.group_ids)} nhóm")
-    print(f"  Delay     : ~{config.post_delay}s (±random)")
-    print(f"  Anti-spam : {'BẬT ✓' if antispam_on else 'TẮT'}")
+    print(f"  Nội dung  : {message[:60]}{'...' if len(message) > 60 else ''}")
+    print(f"  Ảnh       : {len(valid_images)} file")
+    for img in valid_images:
+        print(f"              - {Path(img).name}")
+    print(f"  Accounts  : {len(target_accounts)} TK")
+    for acc in target_accounts:
+        print(f"              - {acc.name} ({len(acc.groups)} nhóm)")
+    print(f"  Tổng nhóm : {total_groups}")
+    print(f"  Anti-spam : BẬT (shuffle + spin + random delay + batch)")
+    print(f"  Headless  : {'CÓ' if not args.visible else 'KHÔNG (hiện browser)'}")
     print(f"{'='*60}")
 
     # Dry run
     if args.dry_run:
-        print(f"\n🔍 DRY-RUN: Không đăng bài thật.")
-        print(f"  Group IDs: {', '.join(config.group_ids)}")
+        print(f"\n  🔍 DRY-RUN: Không đăng bài thật.\n")
         return
 
     # Xác nhận
     if not args.yes:
-        confirm = input(f"\n  Xác nhận đăng vào {len(config.group_ids)} nhóm? (y/N): ").strip().lower()
+        confirm = input(f"\n  Xác nhận đăng vào {total_groups} nhóm? (y/N): ").strip().lower()
         if confirm != "y":
             print("  ❌ Đã huỷ.")
             return
 
-    # Khởi tạo uploader với progress callback + anti-spam
-    uploader = GroupUploader(config, antispam=antispam_on)
+    # ============================================================
+    # BẮT ĐẦU ĐĂNG BÀI
+    # ============================================================
+    all_results = []
+    headless = not args.visible
 
-    def on_progress(current, total, result):
-        status_icon = "✓" if result.status == PostStatus.SUCCESS else "✗"
-        status_text = result.post_id if result.status == PostStatus.SUCCESS else result.error
-        print(f"  [{current}/{total}] {status_icon} Nhóm {result.group_id} - {status_text}")
-        if current < total:
-            print(f"           ⏳ Đợi (random delay)...")
+    for acc_idx, account in enumerate(target_accounts, 1):
+        print(f"\n{'─'*60}")
+        print(f"  👤 Account {acc_idx}/{len(target_accounts)}: {account.name}")
+        print(f"{'─'*60}")
 
-    uploader.on_progress = on_progress
+        # Kiểm tra cookie
+        if not Path(account.cookie_file).exists():
+            print(f"  ⚠️  Chưa login. Chạy: python cli.py login --account {acc_idx}")
+            continue
 
-    # Thực hiện đăng bài
-    print(f"\n🚀 Bắt đầu đăng bài...\n")
+        if not account.groups:
+            print(f"  ⚠️  Chưa có nhóm. Thêm nhóm vào file accounts/")
+            continue
 
-    try:
-        session = uploader.upload(content)
-    except KeyboardInterrupt:
-        print("\n\n⚠️  Đã dừng bởi người dùng.")
-        sys.exit(0)
+        # Khởi động browser
+        browser = Browser(headless=headless)
 
-    # Tổng kết
+        try:
+            browser.start()
+            browser.load_cookies(account.cookie_file)
+
+            # Kiểm tra login
+            if not browser.is_logged_in():
+                print(f"  ✗ Cookie hết hạn. Cần login lại.")
+                continue
+
+            print(f"  ✓ Đã login thành công")
+
+            # Khởi tạo poster + anti-spam
+            poster = FacebookPoster(browser)
+            batch_ctrl = BatchController(batch_size=20, break_minutes=30)
+
+            # Shuffle nhóm
+            groups = shuffle_groups(account.groups)
+            total = min(len(groups), account.max_posts_per_session)
+            groups = groups[:total]
+
+            print(f"  📋 Sẽ đăng vào {total} nhóm (đã shuffle)\n")
+
+            for i, group_url in enumerate(groups, 1):
+                # Kiểm tra nghỉ đợt
+                if batch_ctrl.should_take_break():
+                    break_time = batch_ctrl.get_break_duration()
+                    print(f"\n  💤 Nghỉ giữa đợt: {break_time // 60} phút...")
+                    time.sleep(break_time)
+                    batch_ctrl.reset_batch()
+                    print(f"  ▶️  Tiếp tục đăng...\n")
+
+                # Spin nội dung
+                spun_message = spin_message(message, variation_level=2)
+
+                # Đăng bài
+                print(f"  [{i}/{total}] {group_url}...", end=" ", flush=True)
+                result = poster.post_to_group(group_url, spun_message, valid_images)
+
+                if result.success:
+                    print("✓")
+                    batch_ctrl.record_post()
+                else:
+                    print(f"✗ {result.error[:50]}")
+
+                all_results.append({
+                    "account": account.name,
+                    **result.to_dict(),
+                })
+
+                # Delay (trừ bài cuối)
+                if i < total:
+                    delay = get_human_delay(base_delay=90)
+                    print(f"       ⏳ Đợi {delay}s...")
+                    time.sleep(delay)
+
+        except KeyboardInterrupt:
+            print("\n\n  ⚠️  Dừng bởi người dùng.")
+            break
+
+        except Exception as e:
+            print(f"\n  ✗ Lỗi browser: {e}")
+
+        finally:
+            browser.stop()
+
+        # Nghỉ giữa các account
+        if acc_idx < len(target_accounts):
+            gap = 60 * 5  # 5 phút giữa các TK
+            print(f"\n  ⏳ Nghỉ {gap // 60} phút trước khi chuyển TK...")
+            time.sleep(gap)
+
+    # ============================================================
+    # TỔNG KẾT
+    # ============================================================
+    success = sum(1 for r in all_results if r["success"])
+    failed = sum(1 for r in all_results if not r["success"])
+
     print(f"\n{'='*60}")
-    print(f"  KẾT QUẢ")
+    print(f"  KẾT QUẢ TỔNG KẾT")
     print(f"{'='*60}")
-    print(f"  Tổng    : {session.total}")
-    print(f"  ✓ OK    : {session.success_count}")
-    print(f"  ✗ Lỗi  : {session.failed_count}")
+    print(f"  Tổng    : {len(all_results)}")
+    print(f"  ✓ OK    : {success}")
+    print(f"  ✗ Lỗi  : {failed}")
     print(f"{'='*60}\n")
 
     # Lưu kết quả
     if args.save:
-        uploader.save_session(session, args.save)
-        print(f"  📄 Kết quả đã lưu: {args.save}\n")
+        output = {
+            "timestamp": datetime.now().isoformat(),
+            "results": all_results,
+        }
+        with open(args.save, "w", encoding="utf-8") as f:
+            json.dump(output, f, ensure_ascii=False, indent=2)
+        print(f"  📄 Kết quả: {args.save}\n")
 
+
+# ============================================================
+# COMMAND: ACCOUNTS
+# ============================================================
+
+def cmd_accounts(args):
+    """Xem danh sách tài khoản."""
+    manager = AccountManager()
+    manager.load_all()
+    manager.list_accounts()
+
+
+# ============================================================
+# COMMAND: VERIFY
+# ============================================================
 
 def cmd_verify(args):
-    """Kiểm tra access token."""
-    config = AppConfig.from_env()
+    """Kiểm tra cookie tài khoản."""
+    manager = AccountManager()
+    accounts = manager.load_all()
 
-    if not config.access_token:
-        print("❌ Thiếu FB_ACCESS_TOKEN trong file .env")
-        sys.exit(1)
+    if args.account:
+        account = manager.get_account(args.account)
+        if not account:
+            print(f"  ❌ Không tìm thấy account: {args.account}")
+            sys.exit(1)
+        targets = [account]
+    else:
+        targets = accounts
 
-    uploader = GroupUploader(config)
+    print(f"\n  🔍 Kiểm tra {len(targets)} tài khoản...\n")
 
-    try:
-        info = uploader.verify()
-        print(f"\n✓ Token hợp lệ")
-        print(f"  User ID : {info.get('id')}")
-        print(f"  Tên     : {info.get('name')}\n")
-    except ValueError as e:
-        print(f"\n❌ {e}\n")
-        sys.exit(1)
+    for acc in targets:
+        print(f"  {acc.name}...", end=" ", flush=True)
+        if manager.verify_account(acc, headless=True):
+            print("✓ Cookie OK")
+        else:
+            print("✗ Cookie hết hạn → cần login lại")
 
 
-def cmd_groups(args):
-    """Liệt kê các nhóm Facebook."""
-    config = AppConfig.from_env()
-
-    if not config.access_token:
-        print("❌ Thiếu FB_ACCESS_TOKEN trong file .env")
-        sys.exit(1)
-
-    from app.facebook_api import FacebookAPI
-    api = FacebookAPI(config)
-
-    try:
-        groups = api.get_my_groups()
-        print(f"\n📋 Danh sách nhóm ({len(groups)} nhóm):\n")
-        for g in groups:
-            print(f"  [{g.group_id}] {g.name} ({g.member_count} members)")
-        print()
-    except ValueError as e:
-        print(f"\n❌ {e}\n")
-        sys.exit(1)
-
+# ============================================================
+# MAIN
+# ============================================================
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Facebook Group Uploader - Đăng bài hàng loạt vào nhóm Facebook",
+        description="Facebook Group Uploader v2 - Selenium Edition",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Ví dụ:
-  python cli.py post -m "Xin chào!" -f photo.jpg
-  python cli.py post -m "Video mới" -f video.mp4
-  python cli.py post -m "Nhiều ảnh" -f img1.jpg img2.png img3.jpg
-  python cli.py post -m "Lấy từ folder" --dir ./media
-  python cli.py post -m "Test" --dry-run
-  python cli.py verify
-  python cli.py groups
+  python cli.py login --account 1          Login TK 1, lưu cookie
+  python cli.py post                       Đăng bài tất cả TK
+  python cli.py post --account 1           Đăng bài bằng TK 1
+  python cli.py post --dry-run             Chạy thử
+  python cli.py post --visible             Hiện browser khi đăng
+  python cli.py accounts                   Xem danh sách TK
+  python cli.py verify                     Kiểm tra cookie
         """,
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Lệnh")
 
+    # --- login ---
+    login_parser = subparsers.add_parser("login", help="Login tài khoản Facebook")
+    login_parser.add_argument("--account", help="Số thứ tự hoặc tên account")
+
     # --- post ---
     post_parser = subparsers.add_parser("post", help="Đăng bài vào các nhóm")
-    post_parser.add_argument("-m", "--message", default="", help="Nội dung bài đăng (hoặc để trống nếu dùng post_content.json)")
-    post_parser.add_argument("-c", "--content-file", help="File nội dung (mặc định: post_content.json)")
-    post_parser.add_argument("-f", "--files", nargs="+", help="File ảnh/video đính kèm")
-    post_parser.add_argument("--dir", help="Thư mục chứa media (quét tất cả file)")
-    post_parser.add_argument("-l", "--link", help="URL đính kèm")
-    post_parser.add_argument("-g", "--groups", help="Group IDs (cách nhau dấu phẩy, ghi đè .env)")
-    post_parser.add_argument("-d", "--delay", type=int, help="Delay giữa mỗi bài (giây)")
-    post_parser.add_argument("--dry-run", action="store_true", help="Chạy thử, không đăng thật")
+    post_parser.add_argument("--account", help="Chỉ dùng account này (số hoặc tên)")
+    post_parser.add_argument("-c", "--content", help="File nội dung (mặc định: post_content.json)")
+    post_parser.add_argument("--dry-run", action="store_true", help="Chạy thử, không đăng")
+    post_parser.add_argument("--visible", action="store_true", help="Hiện browser (mặc định ẩn)")
     post_parser.add_argument("-y", "--yes", action="store_true", help="Bỏ qua xác nhận")
-    post_parser.add_argument("--no-antispam", action="store_true", help="Tắt chế độ anti-spam")
     post_parser.add_argument("--save", help="Lưu kết quả vào file JSON")
 
-    # --- verify ---
-    subparsers.add_parser("verify", help="Kiểm tra access token")
+    # --- accounts ---
+    subparsers.add_parser("accounts", help="Xem danh sách tài khoản")
 
-    # --- groups ---
-    subparsers.add_parser("groups", help="Liệt kê nhóm Facebook")
+    # --- verify ---
+    verify_parser = subparsers.add_parser("verify", help="Kiểm tra cookie tài khoản")
+    verify_parser.add_argument("--account", help="Chỉ kiểm tra account này")
 
     args = parser.parse_args()
 
-    if args.command == "post":
+    if args.command == "login":
+        cmd_login(args)
+    elif args.command == "post":
         cmd_post(args)
+    elif args.command == "accounts":
+        cmd_accounts(args)
     elif args.command == "verify":
         cmd_verify(args)
-    elif args.command == "groups":
-        cmd_groups(args)
     else:
         parser.print_help()
 
